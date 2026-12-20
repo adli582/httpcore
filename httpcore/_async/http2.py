@@ -295,14 +295,30 @@ class AsyncHTTP2Connection(AsyncConnectionInterface):
             if isinstance(event, h2.events.ResponseReceived):
                 break
 
-        status_code = 200
+        status_code: int | None = None
         headers = []
         assert event.headers is not None
         for k, v in event.headers:
             if k == b":status":
-                status_code = int(v.decode("ascii", errors="ignore"))
+                # RFC 9113 Section 8.3.2: a response must include exactly
+                # one ":status" pseudo-header, holding a three-digit
+                # status code. Inbound header validation is disabled in
+                # the h2 configuration, so enforce this here rather than
+                # defaulting a missing status to 200, letting a duplicate
+                # override the first value, or crashing on a malformed
+                # value.
+                if status_code is not None or len(v) != 3 or not v.isdigit():
+                    raise RemoteProtocolError(
+                        "Invalid HTTP/2 response :status pseudo-header"
+                    )
+                status_code = int(v)
             elif not k.startswith(b":"):
                 headers.append((k, v))
+
+        if status_code is None:
+            raise RemoteProtocolError(
+                "Missing HTTP/2 response :status pseudo-header"
+            )
 
         return (status_code, headers)
 

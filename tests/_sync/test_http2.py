@@ -380,3 +380,41 @@ def test_http2_remote_max_streams_update():
                         conn._h2_state.local_settings.max_concurrent_streams,
                     )
                 i += 1
+
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        # Missing ":status" pseudo-header.
+        [(b"content-type", b"plain/text")],
+        # Duplicate ":status" pseudo-headers.
+        [(b":status", b"404"), (b":status", b"200")],
+        [(b":status", b"200"), (b":status", b"404")],
+        # Malformed status codes: not exactly three digits.
+        [(b":status", b"abc")],
+        [(b":status", b"")],
+        [(b":status", b"99")],
+        [(b":status", b"20000")],
+        [(b":status", b" 200")],
+        [(b":status", b"+200")],
+    ],
+)
+def test_http2_connection_invalid_status(headers):
+    origin = httpcore.Origin(b"https", b"example.com", 443)
+    stream = httpcore.MockStream(
+        [
+            hyperframe.frame.SettingsFrame().serialize(),
+            hyperframe.frame.HeadersFrame(
+                stream_id=1,
+                data=hpack.Encoder().encode(headers),
+                flags=["END_HEADERS"],
+            ).serialize(),
+            hyperframe.frame.DataFrame(
+                stream_id=1, data=b"Hello, world!", flags=["END_STREAM"]
+            ).serialize(),
+        ]
+    )
+    with httpcore.HTTP2Connection(origin=origin, stream=stream) as conn:
+        with pytest.raises(httpcore.RemoteProtocolError):
+            conn.request("GET", "https://example.com/")
